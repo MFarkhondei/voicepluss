@@ -35,9 +35,10 @@ export async function prepareAudioForTranscription(
   baseName = "part",
   onProgress?: (msg: string) => void,
   partMinutes: number = DEFAULT_PART_MINUTES,
+  shortParts = false,
 ): Promise<PreparedAudio> {
   const minutes = clampPartMinutes(partMinutes);
-  const partSeconds = minutes * 60;
+  const partSeconds = shortParts ? 30 : minutes * 60;
 
   onProgress?.("در حال خواندن فایل…");
 
@@ -78,7 +79,7 @@ export async function prepareAudioForTranscription(
 
   onProgress?.(
     partCount > 1
-      ? `صوت ${Math.ceil(totalSeconds / 60)} دقیقه‌ای به ${partCount} بخش ${minutes} دقیقه‌ای تقسیم می‌شود…`
+      ? `صوت به ${partCount} بخش ${partSeconds} ثانیه‌ای تقسیم می‌شود…`
       : "آماده‌سازی فایل…",
   );
 

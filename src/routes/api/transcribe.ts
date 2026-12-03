@@ -1,7 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-
-// Edge-compatible: no fs / child_process / ffmpeg.
-// Client splits long audio into WAV parts under 24 MiB.
+import { transcribeWithGoogle } from "../../lib/googleTranscription";
 
 const MAX_BYTES = 24 * 1024 * 1024;
 const MAX_RETRIES = 3;
@@ -201,14 +199,6 @@ export const Route = createFileRoute("/api/transcribe")({
   server: {
     handlers: {
       POST: async ({ request }) => {
-        const apiKey = (process.env.GROQ_API_KEY || "").trim();
-        if (!apiKey) {
-          return Response.json(
-            { error: "کلید سرویس Groq تنظیم نشده است. متغیر GROQ_API_KEY را در تنظیمات پروژه قرار دهید." },
-            { status: 500 },
-          );
-        }
-
         let form: FormData;
         try {
           form = await request.formData();
@@ -231,12 +221,25 @@ export const Route = createFileRoute("/api/transcribe")({
           );
         }
 
+        const provider = form.get("provider") ?? "groq";
+        if (provider !== "groq" && provider !== "google") {
+          return Response.json({ error: "مدل تبدیل صوت نامعتبر است." }, { status: 400 });
+        }
+        const apiKey = process.env.GROQ_API_KEY?.trim() ?? "";
+        if (provider === "groq" && !apiKey) {
+          return Response.json({ error: "کلید سرویس Groq روی سرور تنظیم نشده است." }, { status: 503 });
+        }
+        if (provider === "google" && file.size > 1024 * 1024) {
+          return Response.json({ error: "بخش صوتی Google بزرگ‌تر از حد مجاز است." }, { status: 413 });
+        }
         const model = String(form.get("model") || "whisper-large-v3").trim() || "whisper-large-v3";
         const language = normalizeLanguage(form.get("language"));
         const filename = file.name || "audio.wav";
 
         try {
-          const result = await callGroq(file, filename, apiKey, model, language);
+          const result = provider === "google"
+            ? await transcribeWithGoogle(file, language, request.signal)
+            : await callGroq(file, filename, apiKey, model, language);
           return Response.json(result);
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);

@@ -21,6 +21,16 @@ npm i
 npm run dev
 ```
 
+## Audio transcription
+
+For audio transcription, select **Groq (Whisper)** or **Google Speech Recognition**
+under the output language. Groq uses `GROQ_API_KEY`.
+Google uses Python's `SpeechRecognition.recognize_google` without a Gemini key.
+On the Node server, install `SpeechRecognition` in a Python virtual environment
+and set `VOICEPLUSS_GOOGLE_PYTHON` to that environment's Python executable.
+The selected provider receives the audio. For Google, subtitle times describe
+the 30-second chunks rather than individual phrases.
+
 ## Built with
 
 - TanStack Start

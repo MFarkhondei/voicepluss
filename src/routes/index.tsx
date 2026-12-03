@@ -79,6 +79,7 @@ type Segment = {
 };
 type AnalysisMode = "quick" | "full";
 type OutputLanguage = "fa" | "en" | "de";
+type TranscriptionProvider = "groq" | "google";
 
 const TRANSCRIBE_MODEL = "whisper-large-v3";
 const LOW_CONFIDENCE = 0.55;
@@ -123,6 +124,7 @@ async function transcribeOne(
   blob: Blob,
   name: string,
   language: OutputLanguage,
+  provider: TranscriptionProvider,
   signal?: AbortSignal,
 ): Promise<{ text: string; segments: Segment[]; duration: number | null }> {
   let lastError: Error | null = null;
@@ -131,6 +133,7 @@ async function transcribeOne(
     const form = new FormData();
     form.append("file", blob, name);
     form.append("model", TRANSCRIBE_MODEL);
+    form.append("provider", provider);
     form.append("language", language);
     const controller = new AbortController();
     const onAbort = () => controller.abort();
@@ -289,6 +292,7 @@ function Index() {
   const [error, setError] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
   const [language, setLanguage] = useState<OutputLanguage>("fa");
+  const [provider, setProvider] = useState<TranscriptionProvider>("groq");
   const [copied, setCopied] = useState(false);
   const [analysis, setAnalysis] = useState<string | null>(null);
   const [analysisMode, setAnalysisMode] = useState<AnalysisMode | null>(null);
@@ -840,7 +844,7 @@ function Index() {
       const base = name.replace(/\.[^.]+$/, "") || "audio";
       let prepared;
       try {
-        prepared = await prepareAudioForTranscription(blob, base, (msg) => setProgressLabel(msg), DEFAULT_PART_MINUTES);
+        prepared = await prepareAudioForTranscription(blob, base, (msg) => setProgressLabel(msg), DEFAULT_PART_MINUTES, provider === "google");
       } catch (prepErr) {
         const msg = prepErr instanceof Error ? prepErr.message : "";
         if (msg.includes("حافظه")) throw prepErr;
@@ -857,7 +861,7 @@ function Index() {
         setProgressLabel(parts.length === 1 ? "در حال تبدیل…" : `در حال تبدیل بخش ${i + 1} از ${parts.length}…`);
         setProgressPct(Math.round((i / parts.length) * 100));
         try {
-          const result = await transcribeOne(part.blob, part.name, language, ac.signal);
+          const result = await transcribeOne(part.blob, part.name, language, provider, ac.signal);
           if (result.text) textParts.push(result.text);
           for (const s of result.segments) {
             allSegments.push({
@@ -900,7 +904,7 @@ function Index() {
       setProgressLabel(null);
       if (abortRef.current === ac) abortRef.current = null;
     }
-  }, [language, cancelJob, clearAnalysis, setSourceFromBlob, rememberFile, refreshLibrary]);
+  }, [language, provider, cancelJob, clearAnalysis, setSourceFromBlob, rememberFile, refreshLibrary]);
 
   // ذخیرهٔ خودکار متن و بخش‌ها روی آیتم فعلی پلی‌لیست
   useEffect(() => {
@@ -1235,6 +1239,19 @@ function Index() {
               {LANGUAGES.map((l) => (
                 <option key={l.id} value={l.id}>{l.label}</option>
               ))}
+            </select>
+          </div>
+          <div className="flex items-center gap-2">
+            <label htmlFor="transcription-provider" className="shrink-0 text-xs text-muted-foreground">مدل تبدیل صوت</label>
+            <select
+              id="transcription-provider"
+              value={provider}
+              onChange={(event) => setProvider(event.target.value as TranscriptionProvider)}
+              disabled={loading}
+              className="flex-1 rounded-lg border border-border bg-surface px-2 py-1.5 text-xs outline-none focus:ring-2 focus:ring-ring"
+            >
+              <option value="groq">Groq (Whisper)</option>
+              <option value="google">Google Speech Recognition</option>
             </select>
           </div>
           <p className="text-[11px] text-muted-foreground">اگر فایل متن یا زیرنویس (SRT) دارید می‌توانید مستقیم بارگذاری کنید.</p>
