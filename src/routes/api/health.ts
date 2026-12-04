@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { groqTranscriptionTarget } from "../../lib/groqTranscriptionTarget";
 
 /** تست سلامت سرویس Groq با ارسال یک نمونهٔ صوتی کوتاه */
 
@@ -38,7 +39,7 @@ export const Route = createFileRoute("/api/health")({
   server: {
     handlers: {
       GET: async () => {
-        const apiKey = (process.env.GROQ_API_KEY || "").trim();
+        const { url, token: apiKey } = groqTranscriptionTarget();
         if (!apiKey) {
           return Response.json(
             { ok: false, status: "error", message: "کلید سرویس Groq تنظیم نشده است." },
@@ -57,8 +58,9 @@ export const Route = createFileRoute("/api/health")({
           form.append("response_format", "json");
           form.append("temperature", "0");
 
-          const res = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+          const res = await fetch(url, {
             method: "POST",
+            redirect: "error",
             headers: { Authorization: `Bearer ${apiKey}` },
             body: form,
             signal: controller.signal,

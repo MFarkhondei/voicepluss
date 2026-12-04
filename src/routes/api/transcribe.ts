@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { transcribeWithGoogle } from "../../lib/googleTranscription";
+import { groqTranscriptionTarget } from "../../lib/groqTranscriptionTarget";
 
 const MAX_BYTES = 24 * 1024 * 1024;
 const MAX_RETRIES = 3;
@@ -91,8 +92,9 @@ async function callGroqOnce(
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
 
   try {
-    const res = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+    const res = await fetch(groqTranscriptionTarget().url, {
       method: "POST",
+      redirect: "error",
       headers: { Authorization: `Bearer ${apiKey}` },
       body: upstream,
       signal: controller.signal,
@@ -225,7 +227,7 @@ export const Route = createFileRoute("/api/transcribe")({
         if (provider !== "groq" && provider !== "google") {
           return Response.json({ error: "مدل تبدیل صوت نامعتبر است." }, { status: 400 });
         }
-        const apiKey = process.env.GROQ_API_KEY?.trim() ?? "";
+        const apiKey = provider === "groq" ? groqTranscriptionTarget().token : "";
         if (provider === "groq" && !apiKey) {
           return Response.json({ error: "کلید سرویس Groq روی سرور تنظیم نشده است." }, { status: 503 });
         }
