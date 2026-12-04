@@ -86,33 +86,71 @@ Actions به‌صورت دستی هم قابل اجراست. برای فعال�
 `known_hosts` همان حساب باقی می‌مانند. این کلید برای دریافت مخزن است و با
 کلید اتصال Actions به سرور فرق دارد.
 
-برای انتشار دستی:
+### انتشار دستی از GitHub با Bitvise
 
-1. با SSH یا Bitvise به سرور وصل شوید و هویت میزبان را با اثرانگشت تأییدشده بررسی کنید.
-2. کامیت موردنظر از `origin/main` را در یک پوشهٔ موقتِ جدا زیر
-   `/srv/voicepluss` دریافت کنید. قبل از تغییر پوشهٔ فعال، وضعیت Git آن را بررسی کنید.
-3. در پوشهٔ آماده‌سازی و با کاربر `voicepluss` بیلد بگیرید:
+تغییرات باید روی `main` باشند. پس از تأیید اثرانگشت سرور، با حساب دارای
+دسترسی `sudo` وارد Bitvise شوید. کلید فقط‌خواندنی مخزن باید در
+`~/.ssh/voicepluss_deploy_ed25519` و کلید میزبان تأییدشدهٔ GitHub در
+`~/.ssh/known_hosts` همین حساب باشد. فایل‌ها از GitHub روی سرور دریافت
+می‌شوند و انتقال فایل از رایانه لازم نیست.
 
-   ```sh
-   npm ci --include=dev
-   NITRO_PRESET=node_server npm run build
-   test -s .output/server/index.mjs
-   ```
+اگر سرور کند است، ابتدا با `uptime`، `free -h` و `df -h / /tmp`
+وضعیت منابع را بررسی کنید. انتشار دستی و GitHub Actions را هم‌زمان اجرا نکنید.
 
-4. از `/srv/voicepluss/app/.output` نسخهٔ بازگشت نگه دارید، خروجی جدید را در همان
-   مسیر قرار دهید و `systemctl restart voicepluss.service` را اجرا کنید.
-5. وضعیت سرویس، صفحهٔ عمومی و یک فایل گفتاری کوتاه را بررسی کنید:
+```bash
+bash <<'DEPLOY'
+set -euo pipefail
 
-   ```sh
-   systemctl is-active voicepluss.service
-   curl -fsS -o /dev/null -w 'HTTPS %{http_code}\n' https://voice.mypluss.ir/
-   curl -sS https://voice.mypluss.ir/api/health
-   journalctl -u voicepluss.service -n 50 --no-pager
-   ```
+app=/srv/voicepluss/app
+build_dir=$(mktemp -d)
+trap 'rm -rf -- "$build_dir"' EXIT
+stamp="$(date +%Y%m%d-%H%M%S)-$$"
+staged="$app/.output.next-$stamp"
+backup="$app/.output.backup-$stamp"
 
-`/api/health` وضعیت Groq را بررسی می‌کند؛ برای Google از خود گزینهٔ Google در
-رابط استفاده کنید. اگر نسخهٔ جدید بالا نیامد، خروجی قبلی را برگردانید و فقط
-سرویس `voicepluss` را دوباره راه‌اندازی کنید.
+export GIT_SSH_COMMAND='ssh -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -i "$HOME/.ssh/voicepluss_deploy_ed25519"'
+git clone --depth 1 --branch main git@github.com:MFarkhondei/voicepluss.git "$build_dir"
+cd "$build_dir"
+git log -1 --oneline
+
+npm ci --include=dev
+NITRO_PRESET=node_server npm run build
+test -s .output/server/index.mjs
+
+sudo cp -a .output "$staged"
+sudo chown -R voicepluss "$staged"
+sudo mv "$app/.output" "$backup"
+
+if sudo mv "$staged" "$app/.output" &&
+   sudo systemctl restart voicepluss.service &&
+   curl -fsS --max-time 5 --retry 5 --retry-delay 2 --retry-connrefused \
+     -o /dev/null http://127.0.0.1:4317/; then
+  printf 'Deployed: %s\nBackup: %s\n' "$(git rev-parse --short HEAD)" "$backup"
+else
+  if sudo test -e "$app/.output"; then
+    sudo mv "$app/.output" "$staged"
+  fi
+  sudo mv "$backup" "$app/.output"
+  sudo systemctl restart voicepluss.service
+  echo 'Deployment failed; previous version restored.' >&2
+  exit 1
+fi
+DEPLOY
+```
+
+خطای نصب یا بیلد قبل از جابه‌جایی نسخهٔ فعال، انتشار را متوقف می‌کند.
+اگر نسخهٔ جدید پس از راه‌اندازی پاسخ ندهد، اسکریپت نسخهٔ قبلی را برمی‌گرداند.
+پس از دیدن `Deployed`، سایت را تازه کنید و یک جملهٔ کوتاه انگلیسی را
+ترجمه کنید. برای بررسی سرویس و لاگ‌ها:
+
+```sh
+systemctl is-active voicepluss.service
+curl -fsS -o /dev/null -w 'HTTPS %{http_code}\n' https://voice.mypluss.ir/
+sudo journalctl -u voicepluss.service -n 50 --no-pager
+```
+
+`/api/health` وضعیت Groq را بررسی می‌کند. ترجمهٔ MyMemory و تبدیل صوت Google
+را جداگانه در رابط کاربری امتحان کنید.
 
 ## نتیجهٔ بررسی اتصال Groq
 
