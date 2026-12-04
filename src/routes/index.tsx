@@ -209,16 +209,30 @@ function SegmentRowImpl({
     setTranslating(true);
     setTranslateError(null);
     try {
-      const res = await fetch("/api/translate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: value }),
-      });
-      const data = (await res.json()) as { translation?: string; error?: string };
-      if (!res.ok || !data.translation) throw new Error(data.error || "ترجمه انجام نشد.");
-      setTranslation(data.translation);
-    } catch (err) {
-      setTranslateError(err instanceof Error ? err.message : "ترجمه انجام نشد.");
+      if (new TextEncoder().encode(value).length > 500) {
+        setTranslateError("این بخش برای ترجمه طولانی است. لطفاً متن کوتاه‌تری وارد کنید.");
+        return;
+      }
+      const url = new URL("https://api.mymemory.translated.net/get");
+      url.search = new URLSearchParams({ q: value, langpair: "en|fa" }).toString();
+      const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
+      const data = (await res.json().catch(() => null)) as {
+        responseStatus?: number | string;
+        quotaFinished?: boolean;
+        responseData?: { translatedText?: unknown };
+      } | null;
+      if (res.status === 429 || Number(data?.responseStatus) === 429 || data?.quotaFinished) {
+        setTranslateError("سهمیهٔ رایگان ترجمه تمام شده است. بعداً دوباره تلاش کنید.");
+        return;
+      }
+      const translated = data?.responseData?.translatedText;
+      if (!res.ok || Number(data?.responseStatus) !== 200 || typeof translated !== "string" || !translated.trim()) {
+        setTranslateError("ترجمه انجام نشد. دوباره تلاش کنید.");
+        return;
+      }
+      setTranslation(translated.trim());
+    } catch {
+      setTranslateError("سرویس ترجمه موقتاً در دسترس نیست. دوباره تلاش کنید.");
     } finally {
       setTranslating(false);
     }

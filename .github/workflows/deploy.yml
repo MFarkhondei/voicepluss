@@ -1,0 +1,73 @@
+name: Deploy VoicePluss
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: voicepluss-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: production
+    env:
+      DEPLOY_HOST: ${{ secrets.VOICEPLUSS_SSH_HOST }}
+      DEPLOY_USER: ${{ secrets.VOICEPLUSS_SSH_USER }}
+      DEPLOY_KEY: ${{ secrets.VOICEPLUSS_SSH_KEY }}
+      DEPLOY_KNOWN_HOSTS: ${{ secrets.VOICEPLUSS_SSH_KNOWN_HOSTS }}
+    steps:
+      - name: Build and activate main on the server
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_HOST:?Missing VOICEPLUSS_SSH_HOST}"
+          : "${DEPLOY_USER:?Missing VOICEPLUSS_SSH_USER}"
+          : "${DEPLOY_KEY:?Missing VOICEPLUSS_SSH_KEY}"
+          : "${DEPLOY_KNOWN_HOSTS:?Missing VOICEPLUSS_SSH_KNOWN_HOSTS}"
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          umask 077
+          printf '%s\n' "$DEPLOY_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            -i "$ssh_dir/key" -l "$DEPLOY_USER" -- "$DEPLOY_HOST" bash -s <<'DEPLOY'
+          set -euo pipefail
+          app=/srv/voicepluss/app
+          build_dir=$(mktemp -d)
+          trap 'rm -rf -- "$build_dir"' EXIT
+          stamp="$(date +%Y%m%d-%H%M%S)-$$"
+          staged="$app/.output.next-$stamp"
+          backup="$app/.output.backup-$stamp"
+          export GIT_SSH_COMMAND='ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -i "$HOME/.ssh/voicepluss_deploy_ed25519"'
+          git clone --depth 1 --branch main git@github.com:MFarkhondei/voicepluss.git "$build_dir"
+          cd "$build_dir"
+          git log -1 --oneline
+          npm ci --include=dev
+          NITRO_PRESET=node_server npm run build
+          test -s .output/server/index.mjs
+
+          cp -a .output "$staged"
+          mv "$app/.output" "$backup"
+          if mv "$staged" "$app/.output" &&
+             sudo -n systemctl restart voicepluss.service &&
+             curl -fsS --max-time 5 --retry 5 --retry-delay 2 --retry-connrefused \
+               -o /dev/null http://127.0.0.1:4317/; then
+            printf 'Deployed: %s\n' "$(git rev-parse --short HEAD)"
+          else
+            if test -e "$app/.output"; then
+              mv "$app/.output" "$staged"
+            fi
+            mv "$backup" "$app/.output"
+            sudo -n systemctl restart voicepluss.service
+            printf 'Deployment failed; previous version restored.\n' >&2
+            exit 1
+          fi
+          DEPLOY
