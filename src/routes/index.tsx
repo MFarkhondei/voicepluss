@@ -311,8 +311,8 @@ function PlaylistRing({ item, progress }: { item: LibraryMeta; progress?: Server
 
   return (
     <span role={value !== undefined ? "progressbar" : "img"} aria-label={label} aria-valuenow={value}
-      className={"relative row-span-2 flex size-6 items-center justify-center self-center " + color}>
-      <svg viewBox="0 0 24 24" className="size-full -rotate-90" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
+      className={"relative me-auto flex size-8.5 shrink-0 items-center justify-center " + color}>
+      <svg viewBox="0 0 24 24" className="size-6 -rotate-90" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
         <circle cx="12" cy="12" r="10" opacity={item.serverJob ? 0.2 : 1} />
         {!!value && (
           <circle cx="12" cy="12" r="10" pathLength="100" strokeDasharray="100" strokeDashoffset={100 - value}
@@ -331,10 +331,6 @@ function Index() {
   const [elapsed, setElapsed] = useState(0);
   const [loading, setLoading] = useState(false);
   const [progressLabel, setProgressLabel] = useState<string | null>(null);
-  const [health, setHealth] = useState<{ state: "checking" | "ok" | "error"; message: string; latency?: number }>({
-    state: "checking",
-    message: "در حال بررسی سرویس…",
-  });
   const [progressPct, setProgressPct] = useState(0);
   const [text, setText] = useState("");
   const [segments, setSegments] = useState<Segment[]>([]);
@@ -699,23 +695,6 @@ function Index() {
     void updateLibraryItem(id, { lastTime: time });
   }, []);
 
-
-  // تست کوتاه سرویس Groq هنگام باز شدن برنامه
-  const runHealthCheck = useCallback(async () => {
-    setHealth({ state: "checking", message: "در حال بررسی سرویس…" });
-    try {
-      const res = await fetch("/api/health");
-      const data = (await res.json()) as { ok?: boolean; message?: string; latency?: number };
-      setHealth({
-        state: data.ok ? "ok" : "error",
-        message: data.message || (data.ok ? "سرویس Groq فعال است" : "سرویس در دسترس نیست"),
-        latency: data.latency,
-      });
-    } catch {
-      setHealth({ state: "error", message: "اتصال به سرور برقرار نشد" });
-    }
-  }, []);
-  useEffect(() => { void runHealthCheck(); }, [runHealthCheck]);
 
   useEffect(() => {
     const mq = window.matchMedia("(min-width: 1024px)");
@@ -1211,11 +1190,6 @@ function Index() {
     return () => window.removeEventListener("keydown", onKey);
   }, [audioUrl, segments.length, togglePlay, skip, downloadSubtitle]);
 
-  const healthDotClass =
-    health.state === "ok" ? "bg-primary" : health.state === "error" ? "bg-destructive" : "animate-pulse bg-muted-foreground";
-  const healthLabel =
-    health.state === "ok" ? "سرویس فعال" : health.state === "error" ? "سرویس در دسترس نیست" : "در حال بررسی سرویس";
-
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState("");
   const [linkLoading, setLinkLoading] = useState(false);
@@ -1432,8 +1406,7 @@ function Index() {
             const active = item.id === currentItemId;
             return (
               <li key={item.id}>
-                <div dir="rtl" className={`grid ${item.serverStatus ? "grid-cols-[auto_minmax(0,1fr)]" : "grid-cols-1"} gap-2 rounded-xl px-2.5 py-2.5 transition-colors ${active ? "border border-accent/40 bg-accent/10" : "border border-transparent hover:bg-secondary/60"}`}>
-                  {item.serverStatus && <PlaylistRing item={item} progress={progressById[item.id]} />}
+                <div dir="rtl" className={`flex flex-col gap-2 rounded-xl px-2.5 py-2.5 transition-colors ${active ? "border border-accent/40 bg-accent/10" : "border border-transparent hover:bg-secondary/60"}`}>
                   <button
                     type="button"
                     onClick={() => void openLibraryItem(item.id)}
@@ -1470,6 +1443,7 @@ function Index() {
                     </span>
                   </button>
                   <div className="flex items-center justify-end gap-1">
+                    {item.serverStatus && <PlaylistRing item={item} progress={progressById[item.id]} />}
                     <button
                       type="button"
                       onClick={() => void openLibraryItem(item.id)}
@@ -1956,16 +1930,6 @@ function Index() {
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3.5 py-3">
           <p className="text-[15px] font-medium">VoicePluss</p>
           <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => void runHealthCheck()}
-              disabled={health.state === "checking"}
-              title={health.message}
-              className="inline-flex min-w-0 items-center gap-1.5"
-            >
-              <span className={`size-1.5 shrink-0 rounded-full ${healthDotClass}`} aria-hidden="true" />
-              <span className="truncate text-[11px] text-muted-foreground">{healthLabel}</span>
-            </button>
             <button
               type="button"
               onClick={() => setShowShortcuts((v) => !v)}
