@@ -311,7 +311,7 @@ function Index() {
   const [error, setError] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
   const [language, setLanguage] = useState<OutputLanguage>("fa");
-  const [provider, setProvider] = useState<TranscriptionProvider>("groq");
+  const [provider, setProvider] = useState<TranscriptionProvider>("google");
   const [copied, setCopied] = useState(false);
   const [analysis, setAnalysis] = useState<string | null>(null);
   const [analysisMode, setAnalysisMode] = useState<AnalysisMode | null>(null);
