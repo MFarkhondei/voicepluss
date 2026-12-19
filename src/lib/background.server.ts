@@ -1,5 +1,5 @@
-import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { queueRoot as root, prepareStorage } from "./storage.server.ts";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { convert } from "./convert.server.ts";
@@ -10,7 +10,6 @@ type Task = {
   id: string; seconds: number; language: string; count: number; done: number;
   state: "queued" | "running" | "ready" | "failed"; expires?: number;
 };
-const root = process.env.VOICEPLUSS_QUEUE_DIR || join(tmpdir(), "voicepluss-queue");
 const tasks = new Map<string, Task>();
 const path = (id: string) => join(root, id);
 async function save(task: Task) {
@@ -85,13 +84,14 @@ function drain() {
 async function cleanup() {
   for (const [id, task] of tasks) {
     if (!task.expires || task.expires > Date.now()) continue;
+    await rm(path(id), { recursive: true, force: true });
     await rm(path(id) + ".result", { force: true });
     await rm(path(id) + ".json", { force: true });
     tasks.delete(id);
   }
 }
 async function restore() {
-  await mkdir(root, { recursive: true, mode: 0o700 });
+  await prepareStorage();
   for (const name of await readdir(root)) {
     if (!/^[a-f0-9-]{36}\.json$/.test(name)) continue;
     const task: Task = JSON.parse(await readFile(join(root, name), "utf8"));

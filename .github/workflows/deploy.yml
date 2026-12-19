@@ -41,8 +41,9 @@ jobs:
             -i "$ssh_dir/key" -l "$DEPLOY_USER" -- "$DEPLOY_HOST" bash -s <<'DEPLOY'
           set -euo pipefail
           app=/srv/voicepluss/app
-          build_dir=$(mktemp -d)
+          build_dir=$(mktemp -d /var/tmp/voicepluss-build.XXXXXXXX)
           trap 'rm -rf -- "$build_dir"' EXIT
+          export TMPDIR="$build_dir"
           stamp="$(date +%Y%m%d-%H%M%S)-$$"
           staged="$app/.output.next-$stamp"
           backup="$app/.output.backup-$stamp"

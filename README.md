@@ -66,6 +66,12 @@ Caddy بین چند سامانه مشترک است. انتشار عادی برن
 می‌فرستد و از انگلیسی به فارسی ترجمه می‌کند. به کلید API یا نصب سرویس روی
 سرور نیاز ندارد. سهمیهٔ رایگان و محدودیت ۵۰۰ بایت برای هر متن اعمال می‌شود.
 
+## فضای پردازش و پاک‌سازی
+
+در اجرای تولید با Node، مسیر پیش‌فرض صف و صوت `.voicepluss-data` در پوشهٔ کاری سرویس است. با `VOICEPLUSS_QUEUE_DIR` می‌توان مسیر را تغییر داد. پوشهٔ ورودی و صف باید روی یک فایل‌سیستم باشند. در اولین انتقال، پس از توقف سرویس، صف قدیمی `/tmp/voicepluss-queue` را با حفظ مالکیت به مسیر جدید منتقل کنید. سرویس را در یک فرایند اجرا کنید.
+
+نشست‌های غیرفعال بعد از ۳۰ دقیقه منقضی می‌شوند. برنامه هر ۱۰ دقیقه پوشه‌های ورودی رهاشده را بررسی می‌کند. پوشه‌های پردازش بدون پروندهٔ صف پس از ۲۴ ساعت پاک می‌شوند. نتیجهٔ تکمیل‌شده تا ۲۴ ساعت قابل دریافت است.
+
 ## انتشار و بازگشت
 
 گردش‌کار `Deploy VoicePluss` با هر push به `main` اجرا می‌شود و در تب
@@ -102,8 +108,9 @@ bash <<'DEPLOY'
 set -euo pipefail
 
 app=/srv/voicepluss/app
-build_dir=$(mktemp -d)
+build_dir=$(mktemp -d /var/tmp/voicepluss-build.XXXXXXXX)
 trap 'rm -rf -- "$build_dir"' EXIT
+export TMPDIR="$build_dir"
 stamp="$(date +%Y%m%d-%H%M%S)-$$"
 staged="$app/.output.next-$stamp"
 backup="$app/.output.backup-$stamp"
@@ -116,6 +123,7 @@ git log -1 --oneline
 npm ci --include=dev
 NITRO_PRESET=node_server npm run build
 test -s .output/server/index.mjs
+install -m 755 "$(node -p "require('ffmpeg-static')")" .output/server/ffmpeg
 
 sudo cp -a .output "$staged"
 sudo chown -R voicepluss "$staged"
