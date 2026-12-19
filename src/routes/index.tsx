@@ -33,7 +33,8 @@ import {
 } from "lucide-react";
 import { encodeWav } from "@/lib/wav";
 import { toSrt, toTxt, downloadText, parseSrt } from "@/lib/subtitles";
-import { prepareAudioForTranscription, DEFAULT_PART_MINUTES } from "@/lib/splitAudio";
+import { MAX_UPLOAD_BYTES, prepareUploadParts, type AudioPart } from "@/lib/splitAudio";
+import { MAX_FILE_BYTES, sizeError, uploadFileInChunks, releaseUpload, type RemotePart } from "@/lib/transcriptionUpload";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { useIsMobile } from "@/hooks/use-mobile";
 import {
@@ -121,8 +122,7 @@ function isLowConfidence(c?: number | null) {
 }
 
 async function transcribeOne(
-  blob: Blob,
-  name: string,
+  part: AudioPart | RemotePart,
   language: OutputLanguage,
   provider: TranscriptionProvider,
   signal?: AbortSignal,
@@ -131,7 +131,12 @@ async function transcribeOne(
   for (let attempt = 0; attempt < CLIENT_RETRIES; attempt++) {
     if (signal?.aborted) throw new Error(CANCEL_MSG);
     const form = new FormData();
-    form.append("file", blob, name);
+    if ("session" in part) {
+      form.append("session", part.session);
+      form.append("index", String(part.index));
+    } else {
+      form.append("file", part.blob, part.name);
+    }
     form.append("model", TRANSCRIBE_MODEL);
     form.append("provider", provider);
     form.append("language", language);
@@ -836,6 +841,7 @@ function Index() {
   }, [segments, segmentQuery, onlyLowConfidence]);
 
   const send = useCallback(async (blob: Blob, name: string) => {
+    if (blob.size > MAX_FILE_BYTES) { setError(sizeError); return false; }
     startKeepAlive();
     cancelJob();
     const ac = new AbortController();
@@ -849,22 +855,27 @@ function Index() {
     setOnlyLowConfidence(false);
     setFileName(name);
     const itemIdP = rememberFile(blob, name);
+    let session = "";
     setProgressLabel(null);
     setProgressPct(0);
     textLockHRef.current = null;
     setTextLockH(null);
     clearAnalysis();
     try {
-      const base = name.replace(/\.[^.]+$/, "") || "audio";
-      let prepared;
-      try {
-        prepared = await prepareAudioForTranscription(blob, base, (msg) => setProgressLabel(msg), DEFAULT_PART_MINUTES, provider === "google");
-      } catch (prepErr) {
-        const msg = prepErr instanceof Error ? prepErr.message : "";
-        if (msg.includes("حافظه")) throw prepErr;
-        throw new Error("امکان استخراج صوت از این فایل در مرورگر وجود ندارد. لطفاً MP3، WAV، یا MP4 سازگار امتحان کنید.");
-      }
-      const { parts } = prepared;
+      let parts: (AudioPart | RemotePart)[];
+      const upload = () => {
+        setProgressLabel("در حال بارگذاری فایل…");
+        return uploadFileInChunks(blob, provider, ac.signal, pct => {
+          setProgressPct(Math.floor(pct * 0.4));
+          setProgressLabel(pct === 100 ? "در حال استخراج صدا در سرور…" : `بارگذاری فایل… ${pct}٪`);
+        }, id => { session = id; });
+      };
+      const local = blob.size <= MAX_UPLOAD_BYTES
+        ? await prepareUploadParts(blob, name, provider, setProgressLabel)
+        : null;
+      parts = local ?? await upload();
+      const startPct = session ? 40 : 0;
+      const progress = (done: number) => Math.floor(startPct + (100 - startPct) * done / parts.length);
       if (parts.length === 0) throw new Error("فایل صوتی خالی یا نامعتبر است.");
       const allSegments: Segment[] = [];
       const textParts: string[] = [];
@@ -873,9 +884,9 @@ function Index() {
         if (ac.signal.aborted) throw new Error(CANCEL_MSG);
         const part = parts[i];
         setProgressLabel(parts.length === 1 ? "در حال تبدیل…" : `در حال تبدیل بخش ${i + 1} از ${parts.length}…`);
-        setProgressPct(Math.round((i / parts.length) * 100));
+        setProgressPct(progress(i));
         try {
-          const result = await transcribeOne(part.blob, part.name, language, provider, ac.signal);
+          const result = await transcribeOne(part, language, provider, ac.signal);
           if (result.text) textParts.push(result.text);
           for (const s of result.segments) {
             allSegments.push({
@@ -898,7 +909,7 @@ function Index() {
             `تبدیل بخش ${i + 1} از ${parts.length} پس از ۳ تلاش ناموفق بود و پردازش متوقف شد.\n${detail}`,
           );
         }
-        setProgressPct(Math.round(((i + 1) / parts.length) * 100));
+        setProgressPct(progress(i + 1));
       }
       const finalText = textParts.join(" ").trim() || allSegments.map((s) => s.text).join(" ").trim();
       if (!finalText) {
@@ -916,6 +927,7 @@ function Index() {
     } finally {
       setLoading(false);
       setProgressLabel(null);
+      if (session) void releaseUpload(session);
       if (abortRef.current === ac) abortRef.current = null;
     }
   }, [language, provider, cancelJob, clearAnalysis, setSourceFromBlob, rememberFile, refreshLibrary]);
@@ -1009,6 +1021,7 @@ function Index() {
   const [pendingQueue, setPendingQueue] = useState<File[]>([]);
   const onFiles = async (list?: FileList | null) => {
     const files = list ? Array.from(list) : [];
+    if (files.some(file => file.size > MAX_FILE_BYTES)) { setError(sizeError); return; }
     if (files.length === 0) return;
     onFile(files[0]);
     setPendingQueue(files.length > 1 ? files : []);
@@ -1166,7 +1179,7 @@ function Index() {
         </div>
         <div className="flex flex-col items-center gap-2.5 border-t border-border px-3.5 py-3.5">
           <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-border bg-surface px-4.5 py-2.5 text-[13px] font-medium transition-colors hover:bg-secondary">
-            آپلود صوت یا ویدیو
+            آپلود صوت یا ویدیو تا ۵۰۰ مگابایت
             <Upload className="size-4" aria-hidden="true" />
             <input
               type="file"

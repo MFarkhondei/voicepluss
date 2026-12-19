@@ -20,6 +20,34 @@ export type PreparedAudio = {
   totalSeconds: number;
 };
 
+export async function prepareUploadParts(
+  source: Blob,
+  name: string,
+  provider: "groq" | "google",
+  onProgress?: (msg: string) => void,
+): Promise<AudioPart[] | null> {
+  const base = name.replace(/\.[^.]+$/, "") || "audio";
+  try {
+    const prepared = await prepareAudioForTranscription(
+      source, base, onProgress, DEFAULT_PART_MINUTES, provider === "google",
+    );
+    return prepared.parts;
+  } catch (error) {
+    const isM4a = /\.m4a$/i.test(name) || /^audio\/(?:mp4|x-m4a|m4a)(?:;|$)/i.test(source.type);
+    if (!isM4a || !source.size) throw error;
+    // Let the server convert inputs that cannot be sent directly.
+    if (provider === "google" || source.size > MAX_UPLOAD_BYTES) return null;
+    // Groq accepts the original M4A even when Web Audio lacks its codec.
+    return [{
+      blob: source.slice(0, source.size, "audio/mp4"),
+      name: `${base}.m4a`,
+      offsetSeconds: 0,
+      index: 0,
+      total: 1,
+    }];
+  }
+}
+
 export function clampPartMinutes(minutes: number): number {
   const n = Number.isFinite(minutes) ? Math.floor(minutes) : DEFAULT_PART_MINUTES;
   const maxMin = Math.floor((MAX_UPLOAD_BYTES - 1024) / BYTES_PER_SEC / 60);

@@ -46,13 +46,17 @@ jobs:
           stamp="$(date +%Y%m%d-%H%M%S)-$$"
           staged="$app/.output.next-$stamp"
           backup="$app/.output.backup-$stamp"
-          export GIT_SSH_COMMAND='ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -i "$HOME/.ssh/voicepluss_deploy_ed25519"'
+          fingerprint=$(ssh-keygen -y -P '' -f "$HOME/.ssh/voicepluss_deploy_ed25519" | ssh-keygen -E sha256 -lf - | awk '{print $2}')
+          test "$fingerprint" = 'SHA256:nkjn2EMy6FMddxbK33SCToe5vQtNoe0AvCo46xMiWOs' || { echo "Deploy key fingerprint mismatch" >&2; exit 1; }
+          export GIT_SSH_COMMAND='ssh -F /dev/null -o IdentityAgent=none -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -i "$HOME/.ssh/voicepluss_deploy_ed25519"'
           git clone --depth 1 --branch main git@github.com:MFarkhondei/voicepluss.git "$build_dir"
           cd "$build_dir"
           git log -1 --oneline
           npm ci --include=dev
           NITRO_PRESET=node_server npm run build
           test -s .output/server/index.mjs
+          install -m 755 "$(node -p "require('ffmpeg-static')")" .output/server/ffmpeg
+          .output/server/ffmpeg -version
 
           cp -a .output "$staged"
           mv "$app/.output" "$backup"

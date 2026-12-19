@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { handleUpload, readPart } from "../../lib/upload.server";
 import { transcribeWithGoogle } from "../../lib/googleTranscription";
 import { groqTranscriptionTarget } from "../../lib/groqTranscriptionTarget";
 
@@ -201,6 +202,7 @@ export const Route = createFileRoute("/api/transcribe")({
   server: {
     handlers: {
       POST: async ({ request }) => {
+        if (request.headers.has("x-upload")) return handleUpload(request);
         let form: FormData;
         try {
           form = await request.formData();
@@ -208,7 +210,9 @@ export const Route = createFileRoute("/api/transcribe")({
           return Response.json({ error: "درخواست نامعتبر است." }, { status: 400 });
         }
 
-        const file = form.get("file");
+        const file = form.has("session")
+          ? await readPart(String(form.get("session")), Number(form.get("index")), String(form.get("provider"))).catch(() => null)
+          : form.get("file");
         if (!(file instanceof File) || file.size === 0) {
           return Response.json({ error: "فایل صوتی ارسال نشده است." }, { status: 400 });
         }
