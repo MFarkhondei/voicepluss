@@ -6,6 +6,7 @@ export type RemotePart = { session: string; index: number; offsetSeconds: number
 export async function uploadFileInChunks(
   file: Blob, provider: "google" | "groq", signal: AbortSignal,
   onProgress: (pct: number) => void, remember: (id: string) => void,
+  backgroundLanguage?: string,
 ): Promise<RemotePart[]> {
   if (!file.size || file.size > MAX_FILE_BYTES) throw new Error(sizeError);
   let session = "";
@@ -13,7 +14,7 @@ export async function uploadFileInChunks(
     const res = await fetch("/api/transcribe", {
       method: "POST", signal, body,
       headers: {
-        "X-Upload": action, "X-Session": session, "X-Offset": String(offset),
+        "X-Upload": action, "X-Language": backgroundLanguage || "fa", "X-Session": session, "X-Offset": String(offset),
         "X-Size": String(file.size), "X-Provider": provider,
       },
     });
@@ -29,6 +30,10 @@ export async function uploadFileInChunks(
       remember(session);
     }
     onProgress(Math.floor(100 * (offset + chunk.size) / file.size));
+  }
+  if (backgroundLanguage) {
+    await post("enqueue", file.size);
+    return [];
   }
   const { count, seconds } = await post("prepare", file.size);
   return Array.from({ length: count }, (_, index) => ({ session, index, offsetSeconds: index * seconds }));

@@ -52,6 +52,7 @@ import {
   getLibraryItem,
   putLibraryItem,
   updateLibraryItem,
+  patchLibraryItem,
   deleteLibraryItem,
   makeLibraryId,
   formatLibraryDate,
@@ -296,6 +297,35 @@ function SegmentRowImpl({
 // کند شدن نمایش متن هنگام پخش/اسکرول می‌شد.
 const SegmentRow = memo(SegmentRowImpl);
 
+type ServerProgress = number | "queued" | "retry";
+
+function PlaylistRing({ item, progress }: { item: LibraryMeta; progress?: ServerProgress }) {
+  const ready = item.serverStatus === "آماده";
+  const failed = item.serverStatus === "تبدیل ناموفق";
+  const expired = item.serverStatus === "نتیجه منقضی شد";
+  const retry = item.serverJob && progress === "retry";
+  const value = item.serverJob && typeof progress === "number" ? progress : undefined;
+  const label = value !== undefined ? "تبدیل در سرور" : retry ? "تلاش مجدد برای دریافت وضعیت" : item.serverStatus;
+  const color = ready ? "text-emerald-600 dark:text-emerald-400" : failed ? "text-destructive"
+    : retry ? "text-amber-500" : expired ? "text-muted-foreground" : "text-primary";
+
+  return (
+    <span role={value !== undefined ? "progressbar" : "img"} aria-label={label} aria-valuenow={value}
+      className={"relative row-span-2 flex size-6 items-center justify-center self-center " + color}>
+      <svg viewBox="0 0 24 24" className="size-full -rotate-90" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
+        <circle cx="12" cy="12" r="10" opacity={item.serverJob ? 0.2 : 1} />
+        {!!value && (
+          <circle cx="12" cy="12" r="10" pathLength="100" strokeDasharray="100" strokeDashoffset={100 - value}
+            strokeLinecap="round" className="motion-safe:transition-[stroke-dashoffset] duration-500" />
+        )}
+      </svg>
+      {ready ? <Check aria-hidden className="absolute size-3.5" /> : failed ? <X aria-hidden className="absolute size-3.5" />
+        : expired ? <Clock aria-hidden className="absolute size-3.5" />
+        : !value ? <Loader2 aria-hidden className="absolute size-4 motion-safe:animate-spin" /> : null}
+    </span>
+  );
+}
+
 function Index() {
   const [recording, setRecording] = useState(false);
   const [elapsed, setElapsed] = useState(0);
@@ -311,6 +341,9 @@ function Index() {
   const [error, setError] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
   const [language, setLanguage] = useState<OutputLanguage>("fa");
+  const [background, setBackground] = useState(false);
+  const [queued, setQueued] = useState(false);
+  const [progressById, setProgressById] = useState<Record<string, ServerProgress>>({});
   const [provider, setProvider] = useState<TranscriptionProvider>("google");
   const [copied, setCopied] = useState(false);
   const [analysis, setAnalysis] = useState<string | null>(null);
@@ -489,6 +522,51 @@ function Index() {
     setLibrary(await listLibrary());
   }, []);
   useEffect(() => { void refreshLibrary(); }, [refreshLibrary]);
+
+  const pendingJobs = JSON.stringify(library.filter(item => item.serverJob).map(item => [item.id, item.serverJob]).sort());
+  useEffect(() => {
+    const jobs: [string, string][] = JSON.parse(pendingJobs);
+    if (!jobs.length) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      for (const [id, job] of jobs) {
+        if (signal.aborted) return;
+        try {
+          const res = await fetch("/api/transcribe", {
+            method: "POST", headers: { "X-Upload": "status", "X-Session": job }, signal,
+          });
+          if (!res.ok) throw new Error();
+          const data = await res.json();
+          if (signal.aborted) return;
+          if (data.state === "running" || data.state === "queued") {
+            const progress = data.state === "queued" ? "queued" : Number(data.progress);
+            setProgressById(prev => ({ ...prev, [id]: progress }));
+            continue;
+          }
+          if (!["ready", "expired", "failed"].includes(data.state)) throw new Error();
+          const ready = data.state === "ready";
+          const saved = await patchLibraryItem(id, {
+            serverJob: undefined,
+            serverStatus: ready ? "آماده" : data.state === "failed" ? "تبدیل ناموفق" : "نتیجه منقضی شد",
+            ...(ready ? { text: data.text, segments: data.segments } : {}),
+          }, job);
+          if (saved && ready && currentItemIdRef.current === id) {
+            setText(data.text);
+            setSegments(data.segments);
+            setActiveTab("text");
+          }
+          await refreshLibrary();
+        } catch {
+          if (!signal.aborted) setProgressById(prev => ({ ...prev, [id]: "retry" }));
+        }
+      }
+      if (!signal.aborted) timer = setTimeout(poll, 5000);
+    }
+    void poll();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [pendingJobs, refreshLibrary]);
 
   const rememberFile = useCallback(async (blob: Blob, name: string) => {
     const id = makeLibraryId();
@@ -840,7 +918,7 @@ function Index() {
     return list;
   }, [segments, segmentQuery, onlyLowConfidence]);
 
-  const send = useCallback(async (blob: Blob, name: string) => {
+  const send = useCallback(async (blob: Blob, name: string, useServer = false) => {
     if (blob.size > MAX_FILE_BYTES) { setError(sizeError); return false; }
     startKeepAlive();
     cancelJob();
@@ -854,6 +932,7 @@ function Index() {
     setSegmentQuery("");
     setOnlyLowConfidence(false);
     setFileName(name);
+    setQueued(false);
     const itemIdP = rememberFile(blob, name);
     let session = "";
     setProgressLabel(null);
@@ -862,6 +941,20 @@ function Index() {
     setTextLockH(null);
     clearAnalysis();
     try {
+      if (useServer) {
+        const id = await itemIdP;
+        if (!(await listLibrary()).some(item => item.id === id)) throw new Error("ذخیره در پلی‌لیست ممکن نیست. فضای مرورگر را بررسی کنید.");
+        setProgressLabel("در حال ارسال فایل به سرور…");
+        await uploadFileInChunks(blob, provider, ac.signal, pct => {
+          setProgressPct(pct);
+          if (pct === 100) setProgressLabel("در حال ثبت در صف سرور…");
+        }, value => { session = value; }, language || "fa");
+        if (!await patchLibraryItem(id, { serverJob: session, serverStatus: "در صف سرور" })) throw new Error("فایل در پلی‌لیست پیدا نشد.");
+        session = "";
+        await refreshLibrary();
+        setQueued(true);
+        return true;
+      }
       let parts: (AudioPart | RemotePart)[];
       const upload = () => {
         setProgressLabel("در حال بارگذاری فایل…");
@@ -935,7 +1028,7 @@ function Index() {
   // ذخیرهٔ خودکار متن و بخش‌ها روی آیتم فعلی پلی‌لیست
   useEffect(() => {
     const id = currentItemIdRef.current;
-    if (!id) return;
+    if (!id || (!text && !segments.length)) return;
     const t = setTimeout(() => {
       void updateLibraryItem(id, { text, segments, duration: duration || null }).then(() => refreshLibrary());
     }, 800);
@@ -1030,7 +1123,7 @@ function Index() {
   const runQueue = async (files: File[]) => {
     for (let i = 0; i < files.length; i++) {
       setQueueLabel(`فایل ${i + 1} از ${files.length}: ${files[i].name}`);
-      const ok = await send(files[i], files[i].name);
+      const ok = await send(files[i], files[i].name, background);
       if (!ok) break; // لغو توسط کاربر
     }
     setQueueLabel(null);
@@ -1041,7 +1134,7 @@ function Index() {
     if (!file) return;
     setPendingFile(null);
     if (pendingQueue.length > 1) { const q = pendingQueue; setPendingQueue([]); void runQueue(q); return; }
-    void send(file, file.name);
+    void send(file, file.name, background);
   };
 
   const onSrtFile = async (file?: File) => {
@@ -1281,6 +1374,15 @@ function Index() {
               <option value="google">Google Speech Recognition</option>
             </select>
           </div>
+          <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-border bg-surface p-2.5 text-xs">
+            <input type="checkbox" className="mt-0.5 size-4 accent-primary" checked={background}
+              disabled={loading} onChange={event => setBackground(event.target.checked)} />
+            <span>پردازش در پس‌زمینهٔ سرور
+              <span className="mt-1 block text-[11px] leading-5 text-muted-foreground">
+                {background ? "بعد از تأیید ثبت در صف می‌توانید صفحه را ببندید. تا ۲۴ ساعت پس از تبدیل، نتیجه را در همین مرورگر از پلی‌لیست بگیرید." : "صدا برای تبدیل ارسال می‌شود. تا پایان تبدیل صفحه را باز نگه دارید."}
+              </span>
+            </span>
+          </label>
           <p className="text-[11px] text-muted-foreground">اگر فایل متن یا زیرنویس (SRT) دارید می‌توانید مستقیم بارگذاری کنید.</p>
           <div className="flex gap-2">
             <label className="flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-border px-2 py-2 text-xs font-medium transition-colors hover:bg-secondary">
@@ -1312,6 +1414,9 @@ function Index() {
         </div>
       )}
 
+      {queued && !loading && !queueLabel && !error && !pendingFile && (
+        <p role="status" className="rounded-lg bg-primary/10 p-3 text-xs leading-6">ثبت در صف سرور تأیید شد. می‌توانید صفحه را ببندید و نتیجه را در پلی‌لیست بگیرید.</p>
+      )}
       {error && <div className="min-w-0 whitespace-pre-wrap rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-[13px] text-destructive">{error}</div>}
     </div>
   );
@@ -1327,7 +1432,8 @@ function Index() {
             const active = item.id === currentItemId;
             return (
               <li key={item.id}>
-                <div className={`flex flex-col gap-2 rounded-xl px-2.5 py-2.5 transition-colors ${active ? "border border-accent/40 bg-accent/10" : "border border-transparent hover:bg-secondary/60"}`}>
+                <div dir="rtl" className={`grid ${item.serverStatus ? "grid-cols-[auto_minmax(0,1fr)]" : "grid-cols-1"} gap-2 rounded-xl px-2.5 py-2.5 transition-colors ${active ? "border border-accent/40 bg-accent/10" : "border border-transparent hover:bg-secondary/60"}`}>
+                  {item.serverStatus && <PlaylistRing item={item} progress={progressById[item.id]} />}
                   <button
                     type="button"
                     onClick={() => void openLibraryItem(item.id)}
@@ -1422,7 +1528,7 @@ function Index() {
           })}
         </ul>
       )}
-      <p className="mt-1 shrink-0 px-1 text-[11px] text-muted-foreground">فایل‌ها و متن‌ها فقط روی همین دستگاه ذخیره می‌شوند (۲۰ مورد آخر).</p>
+      <p className="mt-1 shrink-0 px-1 text-[11px] text-muted-foreground">۲۰ مورد آخر در این مرورگر ذخیره می‌شود. نتیجهٔ پردازش پس‌زمینه تا ۲۴ ساعت پس از تبدیل روی سرور می‌ماند.</p>
       <AlertDialog open={deleteCandidate !== null} onOpenChange={(open) => { if (!open && !deletingItemId) setDeleteCandidate(null); }}>
         <AlertDialogContent dir="rtl">
           <AlertDialogHeader>

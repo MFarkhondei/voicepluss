@@ -19,6 +19,8 @@ export type LibrarySegment = {
 };
 
 export type LibraryMeta = {
+  serverJob?: string;
+  serverStatus?: string;
   id: string;
   name: string;
   createdAt: number;
@@ -180,19 +182,22 @@ export async function updateLibraryItem(
   id: string,
   patch: Partial<Omit<LibraryMeta, "id">>,
 ): Promise<void> {
-  try {
-    const existing = await tx<LibraryMeta | undefined>(
-      META_STORE,
-      "readonly",
-      (s) => s[META_STORE].get(id) as IDBRequest<LibraryMeta | undefined>,
-    );
-    if (!existing) return;
-    await tx(META_STORE, "readwrite", (s) => {
-      s[META_STORE].put({ ...existing, ...patch, updatedAt: Date.now() });
-    });
-  } catch {
-    /* ignore */
-  }
+  await patchLibraryItem(id, patch).catch(() => {});
+}
+
+export async function patchLibraryItem(id: string, patch: Partial<LibraryMeta>, expectedJob?: string) {
+  let saved = false;
+  await tx(META_STORE, "readwrite", stores => {
+    const store = stores[META_STORE];
+    const request = store.get(id);
+    request.onsuccess = () => {
+      const current = request.result as LibraryMeta | undefined;
+      if (!current || (expectedJob && current.serverJob !== expectedJob)) return;
+      store.put({ ...current, ...patch, updatedAt: Date.now() });
+      saved = true;
+    };
+  });
+  return saved;
 }
 
 export async function deleteLibraryItem(id: string): Promise<void> {
@@ -208,7 +213,7 @@ export async function deleteLibraryItem(id: string): Promise<void> {
 
 async function pruneLibrary() {
   const metas = await listLibrary();
-  const extra = metas.slice(MAX_ITEMS);
+  const extra = metas.filter(m => !m.serverJob).slice(MAX_ITEMS);
   for (const m of extra) await deleteLibraryItem(m.id);
 }
 

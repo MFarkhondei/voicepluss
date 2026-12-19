@@ -1,10 +1,9 @@
+import { convert } from "./convert.server.ts";
+import { enqueue, backgroundStatus } from "./background.server.ts";
 import { randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { appendFile, mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
+import { appendFile, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { CHUNK_SIZE, MAX_FILE_BYTES, sizeError } from "./transcriptionUpload.ts";
 
 type Job = {
@@ -21,29 +20,11 @@ async function dispose(id: string, job: Job) {
   await rm(job.dir, { recursive: true, force: true }).catch(() => {});
 }
 
-async function convert(job: Job, signal: AbortSignal) {
-  const local = join(process.cwd(), ".output", "server", "ffmpeg");
-  const bin = process.env.FFMPEG_PATH || (existsSync(local) ? local : "ffmpeg");
-  // Reset timestamps and align audio packets to 100 ms so cuts are sample-exact.
-  await promisify(execFile)(bin, [
-    "-nostdin", "-v", "error", "-protocol_whitelist", "file",
-    "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,mp3,wav,ogg,flac,matroska,webm,aac,asf,avi",
-    "-threads", "1", "-i", "input", "-map", "0:a:0", "-vn", "-map_metadata", "-1",
-    "-af", "aresample=16000,asetnsamples=n=1600:p=0,asetpts=N/SR/TB",
-    "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-t", "43201",
-    "-f", "segment", "-segment_time", String(job.seconds), "-reset_timestamps", "1", "%05d.wav",
-  ], { cwd: job.dir, timeout: 300000, windowsHide: true, signal: AbortSignal.any([signal, job.cancel.signal]) });
-  const count = (await readdir(job.dir)).filter(n => n.endsWith(".wav")).length;
-  if (!count) throw new Error("empty");
-  if (count * job.seconds > 43200) throw new Error("duration");
-  await rm(join(job.dir, "input"));
-  job.count = count;
-}
-
 export async function handleUpload(req: Request) {
   const h = req.headers;
   const action = h.get("x-upload");
   let id = h.get("x-session") || "";
+  if (action === "status") return backgroundStatus(id);
   let job = jobs.get(id);
   if (action === "release") {
     if (job) await dispose(id, job);
@@ -53,7 +34,7 @@ export async function handleUpload(req: Request) {
   const offset = Number(h.get("x-offset"));
   const seconds = h.get("x-provider") === "google" ? 30 : 120;
   if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_FILE_BYTES) return fail(sizeError, 413);
-  if (action !== "append" && action !== "prepare") return fail("درخواست نامعتبر است.");
+  if (action !== "append" && action !== "prepare" && action !== "enqueue") return fail("درخواست نامعتبر است.");
   if (!id && offset === 0 && action === "append") {
     if (jobs.size >= 4) return fail("سرور مشغول است. کمی بعد تلاش کنید.", 429);
     id = randomUUID();
@@ -81,7 +62,14 @@ export async function handleUpload(req: Request) {
       return Response.json({ session: id });
     }
     if (offset !== size) throw new Error("size");
+    if (action === "enqueue") {
+      const queued = await enqueue(id, job.dir, seconds, h.get("x-language"));
+      if (!queued) return fail("صف سرور پر است. کمی بعد تلاش کنید.", 429);
+      jobs.delete(id);
+      return Response.json({ id });
+    }
     await convert(job, req.signal);
+    await rm(join(job.dir, "input"));
     return Response.json({ count: job.count, seconds });
   } catch (e) {
     job.cancel.abort();
